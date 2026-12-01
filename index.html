@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080808">
+<title>MyCamera</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#080808;color:white;
+ font-family:Arial,sans-serif;
+ height:100dvh;overflow:hidden;
+}
+header{
+ height:55px;display:flex;align-items:center;
+ justify-content:space-between;padding:0 18px;
+ background:#111;
+}
+header strong{font-size:20px}
+button{cursor:pointer;border:0}
+#camera{
+ width:100%;height:calc(100dvh - 145px);
+ object-fit:cover;background:#171717;
+}
+.controls{
+ height:90px;display:flex;align-items:center;
+ justify-content:space-around;background:#111;
+}
+.round{
+ width:58px;height:58px;border-radius:50%;
+ background:#333;color:white;font-size:24px;
+}
+.shutter{
+ width:76px;height:76px;border-radius:50%;
+ background:white;border:6px solid #777;
+ box-shadow:0 0 0 3px white;
+}
+.shutter:disabled{opacity:.35}
+#status{
+ text-align:center;height:35px;padding:8px;
+ font-size:13px;color:#ccc;background:#111;
+}
+#setup{
+ position:fixed;inset:0;background:#101010;
+ display:flex;align-items:center;justify-content:center;
+ padding:24px;z-index:5;
+}
+.panel{
+ width:100%;max-width:380px;text-align:center;
+}
+.panel h1{font-size:32px}
+.panel p{color:#bbb;line-height:1.6}
+input[type=password]{
+ width:100%;padding:15px;margin:12px 0;
+ border:1px solid #555;border-radius:10px;
+ background:#222;color:white;font-size:16px;
+}
+.consent{
+ display:flex;gap:10px;text-align:left;
+ font-size:13px;color:#ccc;line-height:1.5;
+ margin:18px 0;
+}
+.start{
+ width:100%;padding:16px;border-radius:12px;
+ background:#2878ff;color:white;font-size:17px;
+ font-weight:bold;
+}
+#flip{font-size:22px}
+</style>
+</head>
+
+<body>
+
+<header>
+<strong>📸 MyCamera</strong>
+<button class="round" id="flip" aria-label="Switch camera">↻</button>
+</header>
+
+<video id="camera" autoplay playsinline muted></video>
+
+<div class="controls">
+<button class="round" id="flash" title="Flash">⚡</button>
+<button class="shutter" id="capture" aria-label="Take photo" disabled></button>
+<button class="round" id="stop" title="Stop camera">■</button>
+</div>
+
+<div id="status">Camera not started</div>
+
+<div id="setup">
+ <div class="panel">
+  <div style="font-size:55px">📸</div>
+  <h1>MyCamera</h1>
+  <p>Your personal camera. Captured photos are sent to your own Telegram account.</p>
+
+  <input id="pin" type="password"
+   placeholder="Enter your Upload PIN"
+   autocomplete="off">
+
+  <label class="consent">
+   <input type="checkbox" id="agree">
+   <span>I understand and agree that each photo I capture will automatically be sent to my connected Telegram account.</span>
+  </label>
+
+  <button class="start" id="start">START CAMERA</button>
+  <p id="setupStatus"></p>
+ </div>
+</div>
+
+<canvas id="canvas" hidden></canvas>
+
+<script>
+const API = "https://mycamera-backend.umeshlovanshi86.workers.dev";
+
+const video = document.getElementById("camera");
+const canvas = document.getElementById("canvas");
+const capture = document.getElementById("capture");
+const statusBox = document.getElementById("status");
+const setup = document.getElementById("setup");
+
+let stream = null;
+let facing = "environment";
+let uploadPin = "";
+let busy = false;
+let flashOn = false;
+
+async function startCamera(){
+ const pin = document.getElementById("pin").value.trim();
+
+ if(!pin){
+  document.getElementById("setupStatus").textContent =
+   "Please enter your Upload PIN.";
+  return;
+ }
+
+ if(!document.getElementById("agree").checked){
+  document.getElementById("setupStatus").textContent =
+   "Please confirm your consent first.";
+  return;
+ }
+
+ uploadPin = pin;
+
+ try{
+  stream = await navigator.mediaDevices.getUserMedia({
+   video:{
+    facingMode:facing,
+    width:{ideal:1920},
+    height:{ideal:1080}
+   },
+   audio:false
+  });
+
+  video.srcObject = stream;
+  await video.play();
+
+  setup.style.display="none";
+  capture.disabled=false;
+  statusBox.textContent="Camera ready";
+
+ }catch(error){
+  document.getElementById("setupStatus").textContent =
+   "Camera permission required. Please allow camera access.";
+ }
+}
+
+async function switchCamera(){
+ facing = facing === "environment" ? "user" : "environment";
+
+ if(stream){
+  stream.getTracks().forEach(track=>track.stop());
+  stream=null;
+ }
+
+ try{
+  stream = await navigator.mediaDevices.getUserMedia({
+   video:{facingMode:facing},
+   audio:false
+  });
+
+  video.srcObject=stream;
+  await video.play();
+  statusBox.textContent="Camera ready";
+ }catch(error){
+  statusBox.textContent="Could not switch camera";
+ }
+}
+
+async function sendPhoto(blob){
+ const form = new FormData();
+ form.append("photo",blob,"mycamera.jpg");
+
+ const response = await fetch(API + "/upload",{
+  method:"POST",
+  headers:{"X-Upload-Pin":uploadPin},
+  body:form
+ });
+
+ const result = await response.json();
+
+ if(!response.ok || !result.ok){
+  throw new Error(result.error || "Upload failed");
+ }
+}
+
+async function takePhoto(){
+ if(busy || !stream) return;
+
+ busy=true;
+ capture.disabled=true;
+ statusBox.textContent="Sending photo to Telegram...";
+
+ try{
+  canvas.width=video.videoWidth;
+  canvas.height=video.videoHeight;
+
+  const ctx=canvas.getContext("2d");
+
+  if(facing==="user"){
+   ctx.translate(canvas.width,0);
+   ctx.scale(-1,1);
+  }
+
+  ctx.drawImage(video,0,0,canvas.width,canvas.height);
+
+  const blob=await new Promise(resolve=>
+   canvas.toBlob(resolve,"image/jpeg",0.88)
+  );
+
+  if(!blob) throw new Error("Photo capture failed");
+
+  await sendPhoto(blob);
+
+  statusBox.textContent="✓ Photo sent to Telegram";
+ }catch(error){
+  statusBox.textContent="✕ "+error.message;
+ }finally{
+  busy=false;
+  capture.disabled=false;
+ }
+}
+
+document.getElementById("start").onclick=startCamera;
+document.getElementById("flip").onclick=switchCamera;
+document.getElementById("capture").onclick=takePhoto;
+
+document.getElementById("stop").onclick=()=>{
+ if(stream){
+  stream.getTracks().forEach(track=>track.stop());
+  stream=null;
+ }
+ video.srcObject=null;
+ capture.disabled=true;
+ uploadPin="";
+ setup.style.display="flex";
+ statusBox.textContent="Camera stopped";
+};
+
+document.getElementById("flash").onclick=async()=>{
+ if(!stream) return;
+
+ const track=stream.getVideoTracks()[0];
+ const capabilities=track.getCapabilities();
+
+ if(!capabilities.torch){
+  statusBox.textContent="Flash not supported by this camera";
+  return;
+ }
+
+ try{
+  flashOn=!flashOn;
+  await track.applyConstraints({
+   advanced:[{torch:flashOn}]
+  });
+ }catch(error){
+  statusBox.textContent="Flash unavailable";
+  flashOn=false;
+ }
+};
+</script>
+
+</body>
+</html>
